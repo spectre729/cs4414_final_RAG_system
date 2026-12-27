@@ -2,9 +2,41 @@
 
 A local Retrieval-Augmented Generation (RAG) pipeline written in C++17. It embeds a document corpus, indexes it for fast similarity search, and answers questions by retrieving the most relevant passages and feeding them to a small local language model. Everything runs on CPU with no external services.
 
-Originally built as a course project for CS 4414 (Fall 2025), this repository was cleaned up for public viewing. 
+Originally built as a course project for Cornell CS 4414 (Fall 2025), this repository was cleaned up for public viewing in October 2026. It includes the CPU-only pipeline, a Docker demonstration, and a vector-search benchmark.
 
 **Status:** a working demo, not production software. The pipeline runs end to end and returns relevant passages on the sample queries, but answer quality is limited, and several production concerns are unaddressed. See [Limitations](#limitations).
+
+## Historical benchmark results (Fall 2025)
+
+The original CS 4414 experiments used MS MARCO passage data on Cornell's `ugclinux` cluster. The figures below are historical course-project measurements, summarized from the original HW3 report (pp. 1–3) and the [original implementation](https://github.com/spectre729/cs4414_final_RAG_system/tree/98ab38aae25d124467a2f664cc1a0a7cd8d71d96). They have not been rerun against the cleaned-up public demo.
+
+### Single-query vector retrieval
+
+| Index | Mean search latency (five plotted queries, top-k = 3) |
+|---|---:|
+| FAISS IndexFlatL2 (exact) | 21.29 ms |
+| FAISS IndexIVFFlat (approximate) | 0.43 ms |
+
+Switching from exact flat search to approximate IVF search reduced mean **vector-search latency by approximately 50×** on the evaluated queries. This is a comparison of the retrieval stage, not end-to-end answer generation latency. Retrieval recall was not quantified, so this is not a claim of equivalent retrieval accuracy. The original implementation used 100 IVF clusters and left `nprobe` at the FAISS default of 1; the current CLI defaults to `--nprobe 10`, which searches more clusters per query.
+
+### Batched vector retrieval
+
+The original batch experiment expanded 100 queries to 512 query instances, evaluated batch sizes from 1 to 128, and retrieved one result per query (`k = 1`). Encoding was performed outside the timed region; language generation was not part of the benchmark.
+
+| Configuration | Approximate vector-search throughput |
+|---|---:|
+| IVFFlat, batch size 1 | 1,900 searches/s |
+| IVFFlat, batch size 64 | 9,000 searches/s |
+
+The peak corresponds to approximately 0.11 ms amortized **search time per query** (not individual end-to-end query latency). These rounded values are drawn from the historical report charts. Throughput decreased at batch size 128; the report hypothesized cache pressure, but did not measure the cause.
+
+### End-to-end bottleneck
+
+The baseline used BGE embeddings, FlatL2 retrieval at top-k = 3, and quantized TinyLlama 1.1B generation. Across the five plotted queries, encoding took approximately 24–32 ms, flat vector search approximately 21–22 ms, and generation approximately 18–49 seconds. LLM generation dominated the measured response time.
+
+The experiment also explored different retrieval depths, local quantized language models and context sizes. Response quality observations were qualitative; no quantitative recall or answer-quality improvement was established.
+
+**Reproducibility note:** the public repository includes a 12-document sample corpus for functional demonstration. Its benchmark exercises the same timing approach but is not intended to reproduce the historical results. Use a larger, appropriately licensed corpus and record the hardware, software versions, corpus size, query set, index parameters and accuracy metrics for a new performance comparison.
 
 ## How it works
 
@@ -64,7 +96,7 @@ Run these from the repository root. A small sample corpus is included in [data/s
 # 2. Embed the sample documents
 ./build/data_preprocess data/sample/documents.json preprocessed_documents.json
 
-# 3. Ask questions (--flat: with only 12 documents, IVF would retrieve just one)
+# 3. Ask questions (--flat: exact search, the better fit for only 12 documents)
 ./build/rag_system --flat
 ```
 
@@ -75,7 +107,8 @@ At the prompt, try `What is a quarterback?`. Each answer is preceded by the retr
 The [Dockerfile](Dockerfile) builds llama.cpp and this project on Debian 13 into a self-contained image, so no other dependencies are needed. You need Docker running, and about 1.5 GB of disk for the image (333 MB) and models (1.1 GB), plus extra build cache while building. It was tested with 8 GB of memory available to Docker. The build takes a few minutes.
 
 ```bash
-git clone <repository-url> && cd <repository-directory>   # all commands below start from the repo root
+git clone https://github.com/spectre729/cs4414_final_RAG_system.git
+cd cs4414_final_RAG_system
 docker build -t rag-system .
 
 mkdir -p models && cd models
@@ -118,7 +151,14 @@ Benchmark the search stage on the sample queries:
 ./build/rag_system --benchmark --queries data/sample/queries.json
 ```
 
-This encodes 512 queries and times vector search at batch sizes 1 through 128, printing latency and queries/second and writing them to a CSV.
+This builds a pool of 512 query instances, encodes them outside the measured search interval, and times vector search at batch sizes 1 through 128 with a fixed k = 1. It prints latency and searches/second and writes results to a CSV. To compare flat and IVF on the same locally embedded corpus without overwriting results:
+
+```bash
+./build/rag_system --benchmark --flat --queries data/sample/queries.json --output flat_results.csv
+./build/rag_system --benchmark --queries data/sample/queries.json --output ivf_results.csv
+```
+
+The tiny bundled corpus is for a functional smoke test. Use a larger corpus for meaningful index comparisons.
 
 ## Using your own data
 
@@ -132,7 +172,7 @@ Passages longer than 512 tokens are truncated, which is the BGE model's limit. T
 
 ## Design notes
 
-- **Index choice.** `IndexFlatL2` gives exact results; `IndexIVFFlat` (up to 100 clusters, `--nprobe` of them searched per query) trades some recall for faster search on large corpora; raise `--nprobe` for better recall. IVF is the default; use `--flat` for exact search. On very small corpora, such as the 12-document sample, IVF's clusters hold about one document each, so it retrieves fewer than `--top-k` passages and `--flat` is the better choice.
+- **Index choice.** `IndexFlatL2` gives exact results; `IndexIVFFlat` (up to 100 clusters, `--nprobe` of them searched per query) trades some recall for faster search on large corpora; raise `--nprobe` for better recall. IVF is the default; use `--flat` for exact search. On very small corpora, such as the 12-document sample, IVF's clusters hold about one document each, so a low `--nprobe` can retrieve fewer than `--top-k` passages (`--nprobe 1` returns just one). Approximate search has no benefit at that size, so `--flat` is the better choice.
 - **Prompt format.** The prompt template in `create_prompt` ([src/main.cpp](src/main.cpp)) follows TinyLlama's chat format. Other models need their own template.
 - **Vectors are not normalized** and search uses L2 distance.
 
@@ -145,7 +185,7 @@ This was good enough for the class project and works as a quick demo, but it is 
 - Generation is greedy with a fixed 256-token limit and no repetition penalty, and the model does not reliably emit an end-of-answer token. Output is cut off by a hard limit and by a few stop strings in [src/llm_generation.cpp](src/llm_generation.cpp), so a stray fragment such as `Question` can appear at the end of an answer.
 - The prompt does not tell the model what to do when the context lacks the answer, so it can answer from its own (unreliable) knowledge. Questions outside the corpus can produce confident but wrong answers.
 - The prompt template is hard-coded for TinyLlama. An attempt to switch to the ChatML format did not improve results with this model. Other models need their own template, and `--llm` only swaps the model file.
-- A stronger instruction-following model (for example Qwen2-1.5B-Instruct or Llama-3.2-3B) is the most likely single improvement, but has not been evaluated here.
+- A stronger instruction-following model (for example Qwen2-1.5B-Instruct or Llama-3.2-3B) may improve the current public demo. Those models were explored in the original course experiments, but have not been re-evaluated in this public version.
 
 **Retrieval**
 - Embeddings are not normalized and search uses L2 distance, although BGE models are trained for cosine similarity. Rankings may be better with normalization or an inner-product metric; this has not been tested.
@@ -154,7 +194,7 @@ This was good enough for the class project and works as a quick demo, but it is 
 - With IVF, results depend on `--nprobe`. FAISS defaults to 1, which on a tiny corpus returns fewer passages than `--top-k`; this project defaults to 10 and the quickstart uses `--flat`.
 
 **Engineering**
-- There is no evaluation of retrieval or answer quality, and no automated tests. The programs in `tests/` are smoke tests that print output for a human to check, and need the models and data.
+- The public demo has no quantitative evaluation of retrieval or answer quality and no automated tests. The original course report contains qualitative answer comparisons and historical timing experiments. The programs in `tests/` are smoke tests that print output for a human to check, and need the models and data.
 - All embeddings are loaded from one JSON file into memory at startup, and the index is rebuilt (and, for IVF, retrained) on every run. This does not scale to large corpora.
 - It is a single-process command-line program: no server, concurrency, request limits, logging or monitoring. The benchmark measures only the search stage, and on the 12-document sample its numbers are not meaningful.
 - Only the Docker build on arm64 (Apple silicon) has been run. The native Linux build instructions and x86-64 are untested.
