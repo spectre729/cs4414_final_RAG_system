@@ -17,7 +17,7 @@ The original CS 4414 experiments used MS MARCO passage data on Cornell's `ugclin
 | FAISS IndexFlatL2 (exact) | 21.29 ms |
 | FAISS IndexIVFFlat (approximate) | 0.43 ms |
 
-Switching from exact flat search to approximate IVF search reduced mean **vector-search latency by approximately 50×** on the evaluated queries. This is a comparison of the retrieval stage, not end-to-end answer generation latency. Retrieval recall was not quantified, so this is not a claim of equivalent retrieval accuracy.
+Switching from exact flat search to approximate IVF search reduced mean **vector-search latency by approximately 50×** on the evaluated queries. This is a comparison of the retrieval stage, not end-to-end answer generation latency. Retrieval recall was not quantified, so this is not a claim of equivalent retrieval accuracy. The original implementation used 100 IVF clusters and left `nprobe` at the FAISS default of 1; the current CLI defaults to `--nprobe 10`, which searches more clusters per query.
 
 ### Batched vector retrieval
 
@@ -96,7 +96,7 @@ Run these from the repository root. A small sample corpus is included in [data/s
 # 2. Embed the sample documents
 ./build/data_preprocess data/sample/documents.json preprocessed_documents.json
 
-# 3. Ask questions (--flat: with only 12 documents, IVF would retrieve just one)
+# 3. Ask questions (--flat: exact search, the better fit for only 12 documents)
 ./build/rag_system --flat
 ```
 
@@ -172,7 +172,7 @@ Passages longer than 512 tokens are truncated, which is the BGE model's limit. T
 
 ## Design notes
 
-- **Index choice.** `IndexFlatL2` gives exact results; `IndexIVFFlat` (up to 100 clusters, `--nprobe` of them searched per query) trades some recall for faster search on large corpora; raise `--nprobe` for better recall. IVF is the default; use `--flat` for exact search. On very small corpora, such as the 12-document sample, IVF's clusters hold about one document each, so it retrieves fewer than `--top-k` passages and `--flat` is the better choice.
+- **Index choice.** `IndexFlatL2` gives exact results; `IndexIVFFlat` (up to 100 clusters, `--nprobe` of them searched per query) trades some recall for faster search on large corpora; raise `--nprobe` for better recall. IVF is the default; use `--flat` for exact search. On very small corpora, such as the 12-document sample, IVF's clusters hold about one document each, so a low `--nprobe` can retrieve fewer than `--top-k` passages (`--nprobe 1` returns just one). Approximate search has no benefit at that size, so `--flat` is the better choice.
 - **Prompt format.** The prompt template in `create_prompt` ([src/main.cpp](src/main.cpp)) follows TinyLlama's chat format. Other models need their own template.
 - **Vectors are not normalized** and search uses L2 distance.
 
